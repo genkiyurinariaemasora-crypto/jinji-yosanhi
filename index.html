@@ -294,17 +294,31 @@ dialog.login .row { display: flex; gap: 8px; justify-content: flex-end; margin-t
 <script>
 const SAMPLE = null;
 /* ブロックの定義（店番の並び順＝表示順。指標の有無は本社Excelの当月指標で自動判定） */
+/* periods：from（YYYYMM）以降に使う店の一覧。2027/2/16の担当替えで、2月は新旧すべて、3月から新しい店だけ */
 const BLOCKS = {
-  imura: {name: '井村ブロック', codes: [213, 214, 223, 224, 807, 405]},
-  fujiwara: {name: '藤原ブロック', codes: [201, 203, 226, 228, 809]},
+  imura: {name: '井村ブロック', periods: [
+    {from: '000000', codes: [213, 214, 223, 224, 807, 405]},
+    {from: '202702', codes: [213, 214, 223, 224, 807, 405, 813, 801, 809]},
+    {from: '202703', codes: [213, 214, 223, 224, 813, 801, 809]},
+  ]},
+  fujiwara: {name: '藤原ブロック', periods: [
+    {from: '000000', codes: [201, 203, 226, 228, 809]},
+    {from: '202702', codes: [201, 203, 226, 228, 809, 227, 219]},
+    {from: '202703', codes: [227, 226, 219]},
+  ]},
 };
+function codesFor(ym, id) { // その月に表示する店（ym が無いときは今月）
+  const ps = BLOCKS[id || blockId].periods, key = ym || thisYm(); let c = ps[0].codes;
+  ps.forEach((p) => { if (key >= p.from) c = p.codes; });
+  return c.slice();
+}
+function allCodes(id) { const o = []; BLOCKS[id || blockId].periods.forEach((p) => p.codes.forEach((c) => { if (!o.includes(c)) o.push(c); })); return o; } // 保存はどの期間の店も残す
 function storedBlock() { try { return localStorage.getItem('jinji-navi-v2-block'); } catch (e) { return null; } }
 let blockId = BLOCKS[storedBlock()] ? storedBlock() : 'imura';
-let BLOCK = BLOCKS[blockId].codes.slice();
 const blockName = () => BLOCKS[blockId].name;
 function setBlock(id, sync) {
   if (!BLOCKS[id]) return;
-  blockId = id; BLOCK = BLOCKS[id].codes.slice();
+  blockId = id;
   try { localStorage.setItem('jinji-navi-v2-block', id); } catch (e) {}
   if (sync) { markDirty('_settings'); pushNow(); }
   if (typeof render === 'function' && document.readyState !== 'loading') render();
@@ -329,8 +343,8 @@ function loadDb() { try { const v = localStorage.getItem(KEY); if (v) { const d 
 function save() { pushNow(); return saveLocal(); }
 function saveLocal() { try { localStorage.setItem(KEY, JSON.stringify(db)); return true; } catch (e) { $('#msg').textContent = '端末の保存容量がいっぱいで保存できませんでした。'; return false; } }
 function capOn() { try { return localStorage.getItem(KEY + '-cap') === '1'; } catch (e) { return false; } }
-function trimStores(st) { const o = {}; BLOCK.forEach((c) => { if (st && st[c]) o[c] = st[c]; }); return o; }
-function trimAct(a) { const o = {}; BLOCK.forEach((c) => { if (a && a[c]) o[c] = a[c]; }); return o; }
+function trimStores(st) { const o = {}; allCodes().forEach((c) => { if (st && st[c]) o[c] = st[c]; }); return o; }
+function trimAct(a) { const o = {}; allCodes().forEach((c) => { if (a && a[c]) o[c] = a[c]; }); return o; }
 function months() { return Object.keys(db.history).sort(); }
 
 let db = loadDb();
@@ -517,8 +531,8 @@ function backup() {
 
 /* ---------- 表示 ---------- */
 function ymLabel(ym) { return ym ? `${ym.slice(0, 4)}年${+ym.slice(4)}月` : ''; }
-function codesShown() { return BLOCK.filter((c) => state.stores && state.stores[c]); }
-function lastDayOf(rec) { let m = 0; BLOCK.forEach((c) => { const a = rec.act && rec.act[c]; if (a) Object.keys(a).forEach((d) => { if (a[d][1] > 0) m = Math.max(m, +d); }); }); return m; }
+function codesShown() { return codesFor(state.ym).filter((c) => state.stores && state.stores[c]); }
+function lastDayOf(rec) { let m = 0; codesFor(rec.ym).forEach((c) => { const a = rec.act && rec.act[c]; if (a) Object.keys(a).forEach((d) => { if (a[d][1] > 0) m = Math.max(m, +d); }); }); return m; }
 function renderStatus() {
   $('#blockLabel').textContent = blockName();
   const hq = $('#stHq'), cs = $('#stCsv'), rec = state;
@@ -758,9 +772,9 @@ const pm = (v) => (v > 0 ? '+' : '−');
 const ppl = (hd) => (Math.abs(hd) / 8);
 function ymShift(ym, k) { let y = +ym.slice(0, 4), m = +ym.slice(4) + k; while (m > 12) { m -= 12; y++; } while (m < 1) { m += 12; y--; } return '' + y + String(m).padStart(2, '0'); }
 function wageOf(code, rec) { const a = (rec.act || {})[code] || {}; let w = 0, h = 0; Object.values(a).forEach((v) => { if (v && v[1] > 0 && v[2] > 0) { w += v[2]; h += v[1]; } }); return h ? w / h : null; }
-function repData(rec) {
+function repData(rec, only) { // only：使う店の一覧（前月比は今月の顔ぶれで前月を見る）
   if (!rec || !rec.days) return null;
-  const codes = BLOCK.filter((c) => rec.stores && rec.stores[c]);
+  const codes = (only || codesFor(rec.ym)).filter((c) => rec.stores && rec.stores[c]);
   const S = {};
   codes.forEach((c) => { const lad = !!rec.stores[c].ladder, rows = storeRows(c, rec); S[c] = {rows, lad, a: agg(rows, lad), wage: wageOf(c, rec), name: shortName(rec.stores[c].name)}; });
   const lc = codes.filter((c) => S[c].lad && S[c].a.n);
@@ -878,7 +892,7 @@ function repStore(c, D, PD, ND, pno) {
 function buildReport(rec) {
   const D = repData(rec); if (!D || !D.blk) return null;
   const pr = db.history[ymShift(rec.ym, -1)], nr = db.history[ymShift(rec.ym, 1)];
-  const PD = pr && pr.days && Object.keys(pr.act || {}).length ? repData(pr) : null;
+  const PD = pr && pr.days && Object.keys(pr.act || {}).length ? repData(pr, codesFor(rec.ym)) : null;
   const ND = nr && nr.days ? {rec: nr} : null;
   return [repPage1(D, PD && PD.blk ? PD : null, ND), ...D.lc.map((c, i) => repStore(c, D, PD && PD.blk ? PD : null, ND, i + 2))];
 }
@@ -947,12 +961,12 @@ function renderLineBar() {
 
 /* ---------- 推移 ---------- */
 const PAL = ['#1e3a6e', '#d9822b', '#0f8b8d', '#2b6be0', '#8e44ad', '#7a8597', '#b03a48'];
-const scol = (c) => (c === 405 ? '#7a8597' : PAL[Math.max(0, BLOCK.indexOf(c)) % PAL.length]);
+const scol = (c) => (c === 405 ? '#7a8597' : PAL[Math.max(0, allCodes().indexOf(c)) % PAL.length]);
 function fyOf(ym) { const y = +ym.slice(0, 4), m = +ym.slice(4); return m >= db.fyStart ? y : y - 1; }
 function fyMonths(fy) { return Array.from({length: 12}, (_, i) => { let m = db.fyStart + i, y = fy; if (m > 12) { m -= 12; y++; } return '' + y + String(m).padStart(2, '0'); }); }
 function fyLabel(fy) { return db.fyStart === 1 ? `${fy}年` : `${fy}年度`; }
 function mAgg(ym, code) {
-  const rec = db.history[ym]; if (!rec || !rec.days || !rec.stores || !rec.stores[code]) return null;
+  const rec = db.history[ym]; if (!rec || !rec.days || !rec.stores || !rec.stores[code] || !codesFor(ym).includes(code)) return null;
   const a = agg(storeRows(code, rec), rec.stores[code].ladder);
   if (!a.n) return null; a.part = a.n < rec.days.length; a.ld = lastDayOf(rec); return a;
 }
@@ -992,7 +1006,7 @@ function renderTrend(pdf) {
   if (trendFy == null || !fys.includes(trendFy)) trendFy = fyOf(state.ym && db.history[state.ym] && db.history[state.ym].days ? state.ym : months().slice(-1)[0]);
   if (!fys.includes(trendFy)) trendFy = fys[fys.length - 1];
   const fy = trendFy, ms = fyMonths(fy);
-  const codes = BLOCK.filter((c) => ms.some((ym) => db.history[ym] && db.history[ym].stores && db.history[ym].stores[c]));
+  const codes = allCodes().filter((c) => ms.some((ym) => codesFor(ym).includes(c) && db.history[ym] && db.history[ym].stores && db.history[ym].stores[c]));
   const lc = codes.filter((c) => ms.some((ym) => db.history[ym] && db.history[ym].stores[c] && db.history[ym].stores[c].ladder));
   const nm = (c) => { for (const ym of ms) { const r = db.history[ym]; if (r && r.stores && r.stores[c]) return shortName(r.stores[c].name); } return String(c); };
   const has = ms.map((ym) => !!(db.history[ym] && db.history[ym].days));
@@ -1038,7 +1052,7 @@ function render() {
   if (tab !== 'trend' && !state.days) { $('#view').innerHTML = `<div class="panel empty">${ymLabel(state.ym)}の本社Excelがまだありません。Excelを読み込むと表示されます。</div>`; renderPdfBar(); renderLineBar(); return; }
   $('#view').innerHTML = tab === 'all' ? renderAll() : tab === 'trend' ? renderTrend(false) : renderStore(tab);
   if (tab === 'trend') {
-    const el = $('#trendChart'); if (el) { const fy = trendFy, ms = fyMonths(fy); const lc = BLOCK.filter((c) => ms.some((ym) => db.history[ym] && db.history[ym].stores && db.history[ym].stores[c] && db.history[ym].stores[c].ladder)); el.innerHTML = trendChart(fy, lc, Math.max(320, el.clientWidth), false); }
+    const el = $('#trendChart'); if (el) { const fy = trendFy, ms = fyMonths(fy); const lc = allCodes().filter((c) => ms.some((ym) => codesFor(ym).includes(c) && db.history[ym] && db.history[ym].stores && db.history[ym].stores[c] && db.history[ym].stores[c].ladder)); el.innerHTML = trendChart(fy, lc, Math.max(320, el.clientWidth), false); }
     const fs = $('#fySel'); if (fs) fs.onchange = () => { trendFy = +fs.value; render(); };
   }
   if (tab !== 'all' && tab !== 'trend') drawChart(tab);
@@ -1108,7 +1122,7 @@ async function startSync(u) {
     uref.child('settings').on('value', (snap) => {
       const v = snap.val(); if (!v || pending.has('_settings')) return;
       db.fyStart = v.fyStart || 4; trendFy = null;
-      if (v.block && BLOCKS[v.block] && v.block !== blockId) { blockId = v.block; BLOCK = BLOCKS[v.block].codes.slice(); try { localStorage.setItem('jinji-navi-v2-block', v.block); } catch (e) {} }
+      if (v.block && BLOCKS[v.block] && v.block !== blockId) { blockId = v.block; try { localStorage.setItem('jinji-navi-v2-block', v.block); } catch (e) {} }
       try { localStorage.setItem(KEY + '-cap', v.cap ? '1' : '0'); } catch (e) {}
       $('#cap').checked = !!v.cap; saveLocal(); render();
     });
@@ -1139,7 +1153,7 @@ function clearLocal() { // ログアウトしたら端末の中のコピーを�
 }
 function openBlockPick() {
   const box = $('#blockPick');
-  box.innerHTML = Object.entries(BLOCKS).map(([id, b]) => `<button type="button" class="btn ghost" data-blk="${id}" style="text-align:left">${esc(b.name)}<br><span class="note">${b.codes.length}店舗</span></button>`).join('');
+  box.innerHTML = Object.entries(BLOCKS).map(([id, b]) => `<button type="button" class="btn ghost" data-blk="${id}" style="text-align:left">${esc(b.name)}<br><span class="note">${codesFor(null, id).length}店舗</span></button>`).join('');
   box.querySelectorAll('[data-blk]').forEach((b) => b.onclick = () => { setBlock(b.dataset.blk, true); $('#blockDlg').close(); });
   $('#blockDlg').showModal();
 }
